@@ -10,6 +10,13 @@ const nav = [
 
 type Mission = { id:number; name:string; asset:string; zone:string; type:string; description:string };
 
+function formatDate(date:Date){
+  const day=String(date.getDate()).padStart(2,'0');
+  const month=String(date.getMonth()+1).padStart(2,'0');
+  const year=String(date.getFullYear()).slice(-2);
+  return `${day}/${month}/${year}`;
+}
+
 function Shell(){
   const [open,setOpen]=useState(false); const loc=useLocation(); const [now,setNow]=useState(new Date());
   useEffect(()=>{const timer=setInterval(()=>setNow(new Date()),1000);return()=>clearInterval(timer)},[]);
@@ -20,7 +27,7 @@ function Shell(){
       <nav>{nav.map(([label,path,Icon])=><NavLink key={path} to={path} onClick={()=>setOpen(false)} className={({isActive})=>isActive?'nav-item active':'nav-item'}><Icon size={18}/><span>{label}</span></NavLink>)}</nav>
       <div className="operator"><div className="avatar">OP</div><div><b>Operator</b><small>System administrator</small></div></div>
     </aside>
-    <main><header className="topbar"><button className="menu" onClick={()=>setOpen(true)}><Menu/></button><h1>{title}</h1><div className="top-actions"><div className="system"><span/>SIMULATION</div><button className="icon-btn"><Bell size={18}/></button><div className="date">{now.toLocaleDateString()}<b>{now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</b></div></div></header>
+    <main><header className="topbar"><button className="menu" onClick={()=>setOpen(true)}><Menu/></button><h1>{title}</h1><div className="top-actions"><div className="system"><span/>SIMULATION</div><button className="icon-btn"><Bell size={18}/></button><div className="date">{formatDate(now)}<b>{now.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</b></div></div></header>
       <div className="content"><Routes><Route path="/" element={<Overview/>}/><Route path="/live" element={<Live/>}/><Route path="/missions" element={<Missions/>}/><Route path="/ai" element={<AIInspection/>}/><Route path="/temperature" element={<Temperature/>}/><Route path="/alerts" element={<Alerts/>}/><Route path="/history" element={<History/>}/><Route path="/reports" element={<Reports/>}/><Route path="/drones" element={<Drones/>}/><Route path="/settings" element={<SettingsPage/>}/></Routes></div>
     </main>
   </div>
@@ -95,7 +102,65 @@ function Missions(){const [missions,setMissions]=useState<Mission[]>(()=>{try{re
 
 function AIInspection(){const [file,setFile]=useState<File|null>(null);const [status,setStatus]=useState<'idle'|'loading'|'error'|'success'>('idle');const [result,setResult]=useState<unknown>(null);const [error,setError]=useState('');async function run(){if(!file){setError('Please select an inspection image.');setStatus('error');return}setStatus('loading');setError('');const form=new FormData();form.append('file',file);try{const base=localStorage.getItem('ag-ai-url')||import.meta.env.VITE_AI_API_URL||'http://localhost:8000';const response=await fetch(`${base}/detect`,{method:'POST',body:form});if(!response.ok)throw new Error(`AI service returned ${response.status}`);setResult(await response.json());setStatus('success')}catch(err){setError(err instanceof Error?err.message:'Could not connect to the AI service.');setStatus('error')}}return <><div className="mode-banner muted"><CircleGauge size={17}/><b>ACTUAL INFERENCE MODE</b><span>Results appear only after a successful AI service response.</span></div><div className="page-grid"><CardView title="Inspection Image"><label className="upload"><Upload/><b>Upload inspection image</b><small>PNG or JPG</small><input type="file" accept="image/png,image/jpeg" onChange={e=>{setFile(e.target.files?.[0]??null);setStatus('idle');setError('');setResult(null)}}/></label>{file&&<div className="file-name">{file.name}</div>}<button className="primary" onClick={run} disabled={status==='loading'}>{status==='loading'?'Analyzing...':'Run AI Detection'}</button></CardView><CardView title="Detection Results">{status==='idle'&&<Empty text="Upload an image and run AI detection."/>}{status==='loading'&&<div className="loading">Connecting to AI service...</div>}{status==='error'&&<div className="error-box">AI SERVICE UNAVAILABLE — {error}</div>}{status==='success'&&<pre className="result-json">{JSON.stringify(result,null,2)}</pre>}</CardView></div></>}
 
-function Temperature(){const data=[{t:'08:00',v:51},{t:'10:00',v:56},{t:'12:00',v:63},{t:'14:00',v:78},{t:'16:00',v:71},{t:'18:00',v:68}];return <><div className="mode-banner"><Thermometer size={17}/><b>SIMULATION MODE</b><span>Example temperature readings.</span></div><div className="temperature-grid"><CardView title="Motor-04"><div className="temperature"><div><span>Example temperature</span><strong>78°C</strong></div><div className="threshold">Configured threshold <b>60°C</b></div><span className="warning-pill">HIGH TEMPERATURE</span></div></CardView><CardView title="Temperature History"><div className="chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={data}><CartesianGrid stroke="#26324a" vertical={false}/><XAxis dataKey="t"/><YAxis/><Tooltip/><Bar dataKey="v" fill="#f59e0b"/></BarChart></ResponsiveContainer></div></CardView></div></>}
+type TemperaturePoint={t:string;v:number};
+type TemperatureReading={temperature:number|null;timestamp?:string;history?:TemperaturePoint[]};
+
+function Temperature(){
+  const [reading,setReading]=useState<TemperatureReading|null>(null);
+  const [status,setStatus]=useState<'loading'|'live'|'error'>('loading');
+  const [error,setError]=useState('');
+  const threshold=Number(localStorage.getItem('ag-temperature-threshold')||'60');
+
+  useEffect(()=>{
+    let active=true;
+    async function load(){
+      const base=(localStorage.getItem('ag-backend-url')||import.meta.env.VITE_BACKEND_API_URL||'http://localhost:4000').replace(/\/$/,'');
+      try{
+        const response=await fetch(`${base}/api/temperature/latest`,{headers:{Accept:'application/json'}});
+        if(!response.ok)throw new Error(`Temperature service returned ${response.status}`);
+        const payload=await response.json() as TemperatureReading;
+        if(!active)return;
+        if(typeof payload.temperature!=='number'||!Number.isFinite(payload.temperature)){
+          throw new Error('Temperature sensor returned no valid reading');
+        }
+        setReading(payload);
+        setStatus('live');
+        setError('');
+      }catch(err){
+        if(!active)return;
+        setStatus('error');
+        setError(err instanceof Error?err.message:'Could not connect to the temperature service.');
+      }
+    }
+    load();
+    const timer=setInterval(load,5000);
+    return()=>{active=false;clearInterval(timer)};
+  },[]);
+
+  const data=reading?.history?.filter(point=>Number.isFinite(point.v))||[];
+  const temperature=reading?.temperature;
+  const highTemperature=typeof temperature==='number'&&temperature>=threshold;
+
+  return <>
+    <div className="mode-banner"><Thermometer size={17}/><b>{status==='live'?'LIVE SENSOR DATA':'TEMPERATURE SERVICE'}</b><span>{status==='live'?(reading?.timestamp?`Last reading: ${formatDate(new Date(reading.timestamp))} ${new Date(reading.timestamp).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`:'Reading the temperature sensor now'):'No simulated temperature value is used.'}</span></div>
+    <div className="temperature-grid">
+      <CardView title="Motor-04">
+        <div className="temperature">
+          {status==='loading'&&<div className="loading">Connecting to the temperature sensor...</div>}
+          {status==='error'&&<div className="error-box">TEMPERATURE UNAVAILABLE — {error}</div>}
+          {status==='live'&&typeof temperature==='number'&&<>
+            <div><span>Live temperature</span><strong>{temperature.toFixed(1)}°C</strong></div>
+            <div className="threshold">Configured threshold <b>{threshold}°C</b></div>
+            {highTemperature&&<span className="warning-pill">HIGH TEMPERATURE</span>}
+          </>}
+        </div>
+      </CardView>
+      <CardView title="Temperature History">
+        {data.length?<div className="chart"><ResponsiveContainer width="100%" height="100%"><BarChart data={data}><CartesianGrid stroke="#26324a" vertical={false}/><XAxis dataKey="t"/><YAxis/><Tooltip/><Bar dataKey="v" fill="#f59e0b"/></BarChart></ResponsiveContainer></div>:<Empty text="No live temperature history available."/>}
+      </CardView>
+    </div>
+  </>;
+}
 
 function Alerts(){const [filter,setFilter]=useState('All');const [rows,setRows]=useState([{id:1,severity:'Critical',type:'Crack Detected',equipment:'Turbine Blade 3',drone:'AG-01',status:'Open'},{id:2,severity:'High',type:'Corrosion Detected',equipment:'Motor Housing',drone:'AG-02',status:'Reviewed'},{id:3,severity:'Medium',type:'Low Battery',equipment:'Mobile Unit 4',drone:'AG-04',status:'Open'},{id:4,severity:'Low',type:'Mission Completed',equipment:'North Deck',drone:'AG-03',status:'Acknowledged'}]);const filtered=rows.filter(r=>filter==='All'||r.severity===filter);return <CardView title="Alert Center" action={<select className="filter" value={filter} onChange={e=>setFilter(e.target.value)}><option>All</option><option>Critical</option><option>High</option><option>Medium</option><option>Low</option></select>}><div className="table-wrap"><table><thead><tr><th>SEVERITY</th><th>TYPE</th><th>EQUIPMENT</th><th>DRONE</th><th>STATUS</th><th>ACTION</th></tr></thead><tbody>{filtered.map(r=><tr key={r.id}><td><span className={`severity-label ${r.severity.toLowerCase()}`}>{r.severity}</span></td><td>{r.type}</td><td>{r.equipment}</td><td>{r.drone}</td><td>{r.status}</td><td><button className="text-btn" disabled={r.status==='Acknowledged'} onClick={()=>setRows(prev=>prev.map(x=>x.id===r.id?{...x,status:'Acknowledged'}:x))}>{r.status==='Acknowledged'?'Acknowledged':'Acknowledge'}</button></td></tr>)}</tbody></table></div></CardView>}
 
